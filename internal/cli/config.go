@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 
@@ -37,6 +38,7 @@ Recognized keys (all optional):
   roots  [string]  folders that bare ` + "`index`/`watch`" + ` scan
   gap    string    session split gap, e.g. "90m" or "3h"
   limit  number    default result cap for list commands (negative = no cap)
+  anchors object    memorable event names mapped to YYYY-MM-DD dates
 
 Set the file location with the BACK_THEN_CONFIG environment variable to keep
 multiple profiles.`,
@@ -85,10 +87,11 @@ func newConfigPathCmd() *cobra.Command {
 // configShowJSON is the stable shape emitted by `config show --json`. Durations
 // render as human strings to match the config file's own format.
 type configShowJSON struct {
-	DB    string   `json:"db"`
-	Roots []string `json:"roots"`
-	Gap   string   `json:"gap"`
-	Limit int      `json:"limit"`
+	DB      string            `json:"db"`
+	Roots   []string          `json:"roots"`
+	Gap     string            `json:"gap"`
+	Limit   int               `json:"limit"`
+	Anchors map[string]string `json:"anchors,omitempty"`
 }
 
 // newConfigShowCmd prints the effective configuration: what the CLI actually
@@ -112,10 +115,11 @@ func newConfigShowCmd(cfg config.Config) *cobra.Command {
 
 			if asJSON {
 				js := configShowJSON{
-					DB:    db,
-					Roots: cfg.Roots,
-					Gap:   gap.String(),
-					Limit: limit,
+					DB:      db,
+					Roots:   cfg.Roots,
+					Gap:     gap.String(),
+					Limit:   limit,
+					Anchors: cfg.Anchors,
 				}
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
@@ -132,6 +136,14 @@ func newConfigShowCmd(cfg config.Config) *cobra.Command {
 			fmt.Fprintf(tw, "roots\t%s\n", roots)
 			fmt.Fprintf(tw, "gap\t%s\n", gap)
 			fmt.Fprintf(tw, "limit\t%d\n", limit)
+			if len(cfg.Anchors) > 0 {
+				anchors := make([]string, 0, len(cfg.Anchors))
+				for name, date := range cfg.Anchors {
+					anchors = append(anchors, name+"="+date)
+				}
+				sort.Strings(anchors)
+				fmt.Fprintf(tw, "anchors\t%s\n", strings.Join(anchors, ", "))
+			}
 			return tw.Flush()
 		},
 	}

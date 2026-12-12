@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -35,6 +36,8 @@ type Config struct {
 	// Gap is the base inter-file gap that separates two sessions. Zero means
 	// unset (use the sessions package default).
 	Gap time.Duration
+	// Anchors maps memorable user-defined event names to calendar dates.
+	Anchors map[string]string
 	// Limit caps how many results list-style commands show. Zero means unset
 	// (use the per-command default); a negative value means "no limit."
 	Limit int
@@ -47,10 +50,11 @@ type Config struct {
 // fileShape is the JSON wire format. Durations are written as human strings
 // ("2h", "90m") rather than raw nanoseconds so the file stays hand-editable.
 type fileShape struct {
-	DB    string   `json:"db"`
-	Roots []string `json:"roots"`
-	Gap   string   `json:"gap"`
-	Limit *int     `json:"limit"`
+	DB      string            `json:"db"`
+	Roots   []string          `json:"roots"`
+	Gap     string            `json:"gap"`
+	Limit   *int              `json:"limit"`
+	Anchors map[string]string `json:"anchors"`
 }
 
 // DefaultPath returns the resolved config file path
@@ -90,8 +94,23 @@ func parse(data []byte, src string) (Config, error) {
 	}
 
 	cfg := Config{
-		DB:    fs.DB,
-		Roots: fs.Roots,
+		DB:      fs.DB,
+		Roots:   fs.Roots,
+		Anchors: fs.Anchors,
+	}
+	normalizedAnchors := make(map[string]string, len(cfg.Anchors))
+	for name, date := range cfg.Anchors {
+		if name == "" {
+			return Config{}, fmt.Errorf("parse config %s: anchor names must not be empty", src)
+		}
+		if _, err := time.Parse("2006-01-02", date); err != nil {
+			return Config{}, fmt.Errorf("parse config %s: anchor %q must use YYYY-MM-DD: %w", src, name, err)
+		}
+		normalized := normalizeAnchorName(name)
+		if previous, ok := normalizedAnchors[normalized]; ok && previous != name {
+			return Config{}, fmt.Errorf("parse config %s: anchors %q and %q normalize to the same phrase", src, previous, name)
+		}
+		normalizedAnchors[normalized] = name
 	}
 
 	if fs.Gap != "" {
@@ -111,4 +130,19 @@ func parse(data []byte, src string) (Config, error) {
 	}
 
 	return cfg, nil
+}
+
+func normalizeAnchorName(name string) string {
+	filler := map[string]bool{
+		"about": true, "around": true, "circa": true, "in": true,
+		"of": true, "roughly": true, "round": true, "somewhere": true,
+		"sometime": true, "the": true,
+	}
+	var kept []string
+	for _, word := range strings.Fields(strings.ToLower(strings.Trim(name, ".,!?"))) {
+		if !filler[word] {
+			kept = append(kept, word)
+		}
+	}
+	return strings.Join(kept, " ")
 }

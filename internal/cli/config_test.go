@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // withConfig writes a config file and points BACK_THEN_CONFIG at it for the
@@ -172,6 +173,22 @@ func TestConfigRootsFeedIndex(t *testing.T) {
 	}
 	if !strings.Contains(out, `"files": 1`) {
 		t.Errorf("stats should report 1 indexed file; got: %q", out)
+	}
+}
+
+func TestFindUsesConfiguredAnchors(t *testing.T) {
+	now := time.Now()
+	db := seedIndex(t, map[string]time.Time{
+		"move.txt": now.Add(-time.Hour),
+		"old.txt":  now.AddDate(-3, 0, 0),
+	})
+	withConfig(t, `{"anchors":{"the move":"`+now.Format("2006-01-02")+`"}}`)
+	out, err := execute(t, "--db", db, "find", "the week of the move")
+	if err != nil {
+		t.Fatalf("find configured anchor: %v", err)
+	}
+	if !strings.Contains(out, "move.txt") {
+		t.Fatalf("anchor result missing indexed file: %q", out)
 	}
 }
 
