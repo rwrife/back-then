@@ -82,7 +82,7 @@ change how many results are shown.`,
 			}
 			defer st.Close()
 
-			w, err := when.Parse(query, now)
+			w, err := when.ParseWithAnchors(query, now, cfg.Anchors)
 			if err != nil {
 				// Not a time phrase? It may be a session label. Fall back to a
 				// label lookup so `find "Berlin trip"` jumps to the tagged

@@ -34,7 +34,8 @@ func TestLoadFullConfig(t *testing.T) {
 	  "db": "/data/index.db",
 	  "roots": ["/home/me/pics", "/home/me/docs"],
 	  "gap": "90m",
-	  "limit": 5
+	  "limit": 5,
+	  "anchors": {"the move": "2025-04-12"}
 	}`)
 
 	cfg, err := Load(p)
@@ -52,6 +53,20 @@ func TestLoadFullConfig(t *testing.T) {
 	}
 	if !cfg.LimitSet || cfg.Limit != 5 {
 		t.Errorf("Limit = %d (set=%v), want 5 (set)", cfg.Limit, cfg.LimitSet)
+	}
+	if cfg.Anchors["the move"] != "2025-04-12" {
+		t.Errorf("Anchors = %v, want the move date", cfg.Anchors)
+	}
+}
+
+func TestLoadRejectsInvalidAnchors(t *testing.T) {
+	for _, body := range []string{
+		`{"anchors":{"the move":"04/12/2025"}}`,
+		`{"anchors":{"the move":"2025-04-12","move":"2024-09-03"}}`,
+	} {
+		if _, err := Load(writeConfig(t, body)); err == nil {
+			t.Errorf("Load(%s) expected an anchor validation error", body)
+		}
 	}
 }
 

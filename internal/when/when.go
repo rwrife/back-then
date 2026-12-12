@@ -45,12 +45,21 @@ func (w Window) Contains(t time.Time) bool {
 //	"last <month>", "this <month>", "<month>" (e.g. "last march", "december")
 //	"<month> <year>" (e.g. "march 2024")
 //	"<season>", "last <season>", "this <season>" (spring/summer/fall|autumn/winter)
+//	"last friday", "friday before last", "this monday"
+//	"around thanksgiving", "week before christmas", "new year"
+//	"first week of march", "mid-june", "end of 2024", "week of jun 3"
 //	"<year>" (e.g. "2018")
 //	explicit dates: "2024-03-15", "2024-03", "2024/03/15"
 //
 // An empty or unrecognizable phrase returns an error so callers can prompt the
 // user rather than silently returning the whole index.
 func Parse(phrase string, now time.Time) (Window, error) {
+	return ParseWithAnchors(phrase, now, nil)
+}
+
+// ParseWithAnchors resolves a phrase using the built-in grammar and optional
+// user-defined date anchors. Anchor values use YYYY-MM-DD.
+func ParseWithAnchors(phrase string, now time.Time, anchors map[string]string) (Window, error) {
 	s := normalize(phrase)
 	if s == "" {
 		return Window{}, fmt.Errorf("empty time phrase")
@@ -60,6 +69,14 @@ func Parse(phrase string, now time.Time) (Window, error) {
 		if w, ok := p(s, now); ok {
 			return w, nil
 		}
+	}
+	if w, ok, err := parseAnchor(s, now, anchors); err != nil {
+		return Window{}, err
+	} else if ok {
+		return w, nil
+	}
+	if strings.HasPrefix(s, "week ") {
+		return Window{}, fmt.Errorf("unknown anchor %q; add it to the anchors object in your config file", strings.TrimPrefix(s, "week "))
 	}
 	return Window{}, fmt.Errorf("could not understand time phrase %q", phrase)
 }
@@ -80,8 +97,8 @@ func normalize(phrase string) string {
 		"around": {}, "round": {}, "about": {}, "the": {},
 		"sometime": {}, "somewhere": {}, "roughly": {}, "circa": {},
 	}
-	// "of" and "in" are only filler when not part of a date; dropping them is
-	// safe for our grammar because no recognized form depends on them.
+	// No parser requires these filler tokens; dropping them makes phrases such
+	// as "week of jun 3" and "first week of march" simpler to recognize.
 	filler["of"] = struct{}{}
 	filler["in"] = struct{}{}
 
@@ -109,8 +126,176 @@ var parsers = []parser{
 	parseISODate,        // 2024-03-15 / 2024-03 / 2024
 	parseMonthYear,      // march 2024
 	parseSeason,         // (last|this) spring|summer|fall|winter
-	parseMonth,          // (last|this) march / bare march
-	parseYear,           // bare 2018
+	parseWeekday,
+	parseHoliday,
+	parseMonthSegment,
+	parseWeek,
+	parseMonth, // (last|this) march / bare march
+	parseYearSegment,
+	parseYear, // bare 2018
+}
+
+var weekdays = map[string]time.Weekday{
+	"sunday": time.Sunday, "monday": time.Monday, "tuesday": time.Tuesday,
+	"wednesday": time.Wednesday, "thursday": time.Thursday,
+	"friday": time.Friday, "saturday": time.Saturday,
+}
+
+var weekdayRe = regexp.MustCompile(`^(last|this) (sunday|monday|tuesday|wednesday|thursday|friday|saturday)$`)
+var weekdayBeforeLastRe = regexp.MustCompile(`^(sunday|monday|tuesday|wednesday|thursday|friday|saturday) before last$`)
+
+func parseWeekday(s string, now time.Time) (Window, bool) {
+	if match := weekdayRe.FindStringSubmatch(s); match != nil {
+		weekday := weekdays[match[2]]
+		offset := (int(weekday) + 6) % 7
+		day := startOfWeek(now).AddDate(0, 0, offset)
+		if match[1] == "last" && !day.Before(startOfDay(now)) {
+			day = day.AddDate(0, 0, -7)
+		}
+		return dayWindow(day), true
+	}
+	if match := weekdayBeforeLastRe.FindStringSubmatch(s); match != nil {
+		weekday := weekdays[match[1]]
+		offset := (int(weekday) + 6) % 7
+		day := startOfWeek(now).AddDate(0, 0, offset)
+		if !day.Before(startOfDay(now)) {
+			day = day.AddDate(0, 0, -7)
+		}
+		return dayWindow(day.AddDate(0, 0, -7)), true
+	}
+	return Window{}, false
+}
+
+func parseHoliday(s string, now time.Time) (Window, bool) {
+	year := now.Year()
+	switch s {
+	case "thanksgiving":
+		date := thanksgiving(year, now.Location())
+		if date.After(startOfDay(now)) {
+			date = thanksgiving(year-1, now.Location())
+		}
+		start := startOfWeek(date)
+		return Window{Start: start, End: start.AddDate(0, 0, 7)}, true
+	case "week before christmas":
+		start := time.Date(year, time.December, 18, 0, 0, 0, 0, now.Location())
+		if start.After(startOfDay(now)) {
+			start = time.Date(year-1, time.December, 18, 0, 0, 0, 0, now.Location())
+		}
+		return Window{Start: start, End: start.AddDate(0, 0, 7)}, true
+	case "new year":
+		date := time.Date(year, time.January, 1, 0, 0, 0, 0, now.Location())
+		if date.After(startOfDay(now)) {
+			date = date.AddDate(-1, 0, 0)
+		}
+		return dayWindow(date), true
+	}
+	return Window{}, false
+}
+
+func thanksgiving(year int, loc *time.Location) time.Time {
+	first := time.Date(year, time.November, 1, 0, 0, 0, 0, loc)
+	offset := (int(time.Thursday) - int(first.Weekday()) + 7) % 7
+	return first.AddDate(0, 0, offset+21)
+}
+
+var ordinalWeekRe = regexp.MustCompile(`^(first|second|third|fourth|fifth) week ([a-z]+)(?: (\d{4}))?$`)
+var midMonthRe = regexp.MustCompile(`^mid[- ]([a-z]+)(?: (\d{4}))?$`)
+
+func parseMonthSegment(s string, now time.Time) (Window, bool) {
+	if match := ordinalWeekRe.FindStringSubmatch(s); match != nil {
+		month, ok := months[match[2]]
+		if !ok {
+			return Window{}, false
+		}
+		year := chooseMonthYear(month, match[3], now)
+		ordinal := map[string]int{"first": 0, "second": 1, "third": 2, "fourth": 3, "fifth": 4}[match[1]]
+		start := time.Date(year, month, 1+ordinal*7, 0, 0, 0, 0, now.Location())
+		end := start.AddDate(0, 0, 7)
+		monthEnd := time.Date(year, month+1, 1, 0, 0, 0, 0, now.Location())
+		if !start.Before(monthEnd) {
+			return Window{}, false
+		}
+		if end.After(monthEnd) {
+			end = monthEnd
+		}
+		return Window{Start: start, End: end}, true
+	}
+	if match := midMonthRe.FindStringSubmatch(s); match != nil {
+		month, ok := months[match[1]]
+		if !ok {
+			return Window{}, false
+		}
+		year := chooseMonthYear(month, match[2], now)
+		start := time.Date(year, month, 11, 0, 0, 0, 0, now.Location())
+		return Window{Start: start, End: time.Date(year, month, 21, 0, 0, 0, 0, now.Location())}, true
+	}
+	return Window{}, false
+}
+
+func chooseMonthYear(month time.Month, yearText string, now time.Time) int {
+	if yearText != "" {
+		year, _ := strconv.Atoi(yearText)
+		return year
+	}
+	if month > now.Month() {
+		return now.Year() - 1
+	}
+	return now.Year()
+}
+
+var weekDateRe = regexp.MustCompile(`^week ([a-z]+) (\d{1,2})(?: (\d{4}))?$`)
+
+func parseWeek(s string, now time.Time) (Window, bool) {
+	match := weekDateRe.FindStringSubmatch(s)
+	if match == nil {
+		return Window{}, false
+	}
+	month, ok := months[match[1]]
+	if !ok {
+		return Window{}, false
+	}
+	day, _ := strconv.Atoi(match[2])
+	year := chooseMonthYear(month, match[3], now)
+	date := time.Date(year, month, day, 0, 0, 0, 0, now.Location())
+	if date.Month() != month || date.Day() != day {
+		return Window{}, false
+	}
+	if match[3] == "" && date.After(startOfDay(now)) {
+		date = date.AddDate(-1, 0, 0)
+	}
+	start := startOfWeek(date)
+	return Window{Start: start, End: start.AddDate(0, 0, 7)}, true
+}
+
+var endOfYearRe = regexp.MustCompile(`^end (\d{4})$`)
+
+func parseYearSegment(s string, now time.Time) (Window, bool) {
+	match := endOfYearRe.FindStringSubmatch(s)
+	if match == nil {
+		return Window{}, false
+	}
+	year, _ := strconv.Atoi(match[1])
+	start := time.Date(year, time.December, 1, 0, 0, 0, 0, now.Location())
+	return Window{Start: start, End: start.AddDate(0, 1, 0)}, true
+}
+
+func parseAnchor(s string, now time.Time, anchors map[string]string) (Window, bool, error) {
+	for name, date := range anchors {
+		normalizedName := normalize(name)
+		if s != normalizedName && s != "week "+normalizedName {
+			continue
+		}
+		anchorDay, err := time.ParseInLocation("2006-01-02", date, now.Location())
+		if err != nil {
+			return Window{}, false, fmt.Errorf("invalid date %q for anchor %q: %w", date, name, err)
+		}
+		if s == normalizedName {
+			return dayWindow(anchorDay), true, nil
+		}
+		start := startOfWeek(anchorDay)
+		return Window{Start: start, End: start.AddDate(0, 0, 7)}, true, nil
+	}
+	return Window{}, false, nil
 }
 
 func dayWindow(t time.Time) Window {

@@ -58,6 +58,16 @@ var goldenPhrases = []string{
 	"  Last   Spring  ",
 	"sometime in 2018",
 	"in march 2024", // "in" filler dropped -> "march 2024"
+	"last friday",
+	"friday before last",
+	"this monday",
+	"around thanksgiving",
+	"week before christmas",
+	"new year",
+	"first week of march",
+	"mid-june",
+	"end of 2024",
+	"week of jun 3",
 }
 
 func TestParseGolden(t *testing.T) {
@@ -151,6 +161,16 @@ func TestSpecificWindows(t *testing.T) {
 		// Mid-spring (May) now: "last spring" => spring 2024.
 		{"last spring", day(2024, 3, 1), day(2024, 6, 1)},
 		{"this spring", day(2025, 3, 1), day(2025, 6, 1)},
+		{"last friday", day(2025, 5, 9), day(2025, 5, 10)},
+		{"friday before last", day(2025, 5, 2), day(2025, 5, 3)},
+		{"this monday", day(2025, 5, 12), day(2025, 5, 13)},
+		{"around thanksgiving", day(2024, 11, 25), day(2024, 12, 2)},
+		{"week before christmas", day(2024, 12, 18), day(2024, 12, 25)},
+		{"new year", day(2025, 1, 1), day(2025, 1, 2)},
+		{"first week of march", day(2025, 3, 1), day(2025, 3, 8)},
+		{"mid-june", day(2024, 6, 11), day(2024, 6, 21)},
+		{"end of 2024", day(2024, 12, 1), day(2025, 1, 1)},
+		{"week of jun 3", day(2024, 6, 3), day(2024, 6, 10)},
 	}
 	for _, c := range cases {
 		w, err := Parse(c.phrase, fixedNow)
@@ -162,6 +182,35 @@ func TestSpecificWindows(t *testing.T) {
 			t.Errorf("Parse(%q) = [%v, %v), want [%v, %v)",
 				c.phrase, w.Start, w.End, c.start, c.end)
 		}
+	}
+}
+
+func TestParseWithAnchors(t *testing.T) {
+	anchors := map[string]string{"the move": "2025-04-12", "new job": "2024-09-03"}
+	tests := []struct {
+		phrase string
+		start  time.Time
+		end    time.Time
+	}{
+		{"the move", day(2025, 4, 12), day(2025, 4, 13)},
+		{"the week of the move", day(2025, 4, 7), day(2025, 4, 14)},
+		{"week of new job", day(2024, 9, 2), day(2024, 9, 9)},
+	}
+	for _, tc := range tests {
+		got, err := ParseWithAnchors(tc.phrase, fixedNow, anchors)
+		if err != nil {
+			t.Fatalf("ParseWithAnchors(%q): %v", tc.phrase, err)
+		}
+		if !got.Start.Equal(tc.start) || !got.End.Equal(tc.end) {
+			t.Errorf("ParseWithAnchors(%q) = [%v, %v), want [%v, %v)",
+				tc.phrase, got.Start, got.End, tc.start, tc.end)
+		}
+	}
+	if _, err := ParseWithAnchors("the week of vacation", fixedNow, anchors); err == nil || !strings.Contains(err.Error(), "unknown anchor") {
+		t.Errorf("unknown anchor error = %v, want helpful missing-anchor message", err)
+	}
+	if _, err := ParseWithAnchors("the week of vacation", fixedNow, nil); err == nil || !strings.Contains(err.Error(), "unknown anchor") {
+		t.Errorf("missing anchors error = %v, want helpful missing-anchor message", err)
 	}
 }
 

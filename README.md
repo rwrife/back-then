@@ -322,6 +322,17 @@ back-then find "2018"
 back-then find "2024-03-15"
 ```
 
+Weekday phrases resolve to a single day (`last friday`, `this monday`, or
+`friday before last`). `last <weekday>` means the most recent matching day
+before today; `this <weekday>` means that day in the current Monday-start week.
+US holiday phrases use local calendar dates: `around thanksgiving` is the
+Monday-to-Monday week containing Thanksgiving, `week before christmas` is the
+seven days ending on December 25, and `new year` is January 1. Month segments
+include `first week of march` (seven-day blocks from the first of the month),
+`mid-june` (June 11–21), and `end of 2024` (December 2024). A date phrase like
+`the week of jun 3` resolves to the Monday-start week containing the most
+recent June 3.
+
 Filler words (`around`, `the`, `sometime`, `in`) are ignored, and matching is
 case-insensitive. Files inside the window score `1.00`; files just outside
 decay smoothly with distance, so near-misses still surface.
@@ -668,7 +679,11 @@ Create it with any subset of these keys:
   "db": "/mnt/photos/back-then.db",
   "roots": ["/home/you/Pictures", "/home/you/Documents"],
   "gap": "90m",
-  "limit": 15
+  "limit": 15,
+  "anchors": {
+    "the move": "2025-04-12",
+    "new job": "2024-09-03"
+  }
 }
 ```
 
@@ -678,6 +693,7 @@ Create it with any subset of these keys:
 | `roots` | string[]   | Folders that bare `index` / `watch` scan when you pass no paths. |
 | `gap`   | string     | Session-split gap for `sessions`, e.g. `"90m"` or `"3h"`. |
 | `limit` | number     | Default result cap for list commands (`-1` = no cap). |
+| `anchors` | object | Local event names mapped to dates in `YYYY-MM-DD` form. |
 
 With `roots` set, day-to-day use gets terse:
 
@@ -685,7 +701,13 @@ With `roots` set, day-to-day use gets terse:
 back-then index          # scans your configured roots
 back-then watch          # keeps them fresh
 back-then find "last spring"
+back-then find "the week of the move"
 ```
+
+`find "the move"` searches its anchor day; `find "the week of the move"`
+searches the Monday-to-Monday week containing it. An unknown event name gives
+a message to add it to the config file. Anchors remain local and are never
+stored in the index.
 
 Check what's actually in effect (config values merged with built-in defaults):
 
