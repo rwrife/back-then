@@ -74,6 +74,52 @@ func TestIndexAndIncremental(t *testing.T) {
 	}
 }
 
+func TestIndexRecordsLastRunIncludingUnchangedFiles(t *testing.T) {
+	root := fixtureTree(t)
+	s := openTemp(t)
+	if got, err := s.LastIndexRun(); err != nil || !got.IsZero() {
+		t.Fatalf("fresh index last run = %v, %v; want zero time", got, err)
+	}
+	if _, err := s.Index([]string{root}, walk.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.LastIndexRun()
+	if err != nil || first.IsZero() {
+		t.Fatalf("first index run = %v, %v", first, err)
+	}
+	if _, err := s.Index([]string{root}, walk.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.LastIndexRun()
+	if err != nil || second.Before(first) {
+		t.Fatalf("second index run = %v, %v; want >= %v", second, err, first)
+	}
+}
+
+func TestOpenReadOnlyRejectsWrites(t *testing.T) {
+	root := fixtureTree(t)
+	dbPath := filepath.Join(t.TempDir(), "readonly.db")
+	creator, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := creator.Index([]string{root}, walk.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := creator.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	readOnly, err := OpenReadOnly(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readOnly.Close()
+	if _, err := readOnly.db.Exec(`DELETE FROM files`); err == nil {
+		t.Fatal("read-only store accepted a write")
+	}
+}
+
 func TestIndexDetectsChange(t *testing.T) {
 	root := fixtureTree(t)
 	s := openTemp(t)

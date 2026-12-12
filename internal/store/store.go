@@ -9,7 +9,11 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -21,7 +25,7 @@ import (
 
 // schemaVersion is bumped when the on-disk schema changes in an incompatible
 // way. It is stored in PRAGMA user_version.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // schema is the DDL applied on open. It is idempotent (IF NOT EXISTS) so
 // opening an existing index is a no-op beyond the version check.
@@ -39,6 +43,11 @@ CREATE TABLE IF NOT EXISTS files (
 CREATE INDEX IF NOT EXISTS idx_files_mod_time ON files(mod_time);
 CREATE INDEX IF NOT EXISTS idx_files_ext      ON files(ext);
 CREATE INDEX IF NOT EXISTS idx_files_parent   ON files(parent_dir);
+
+CREATE TABLE IF NOT EXISTS index_metadata (
+	key   TEXT    NOT NULL PRIMARY KEY,
+	value INTEGER NOT NULL
+);
 
 -- session_labels holds user-given names for sessions (M-tags). A session is an
 -- ephemeral, recomputed cluster, so we key a label by the session's stable
@@ -85,6 +94,32 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+// OpenReadOnly opens an existing index without applying schema migrations.
+func OpenReadOnly(path string) (*Store, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("open index read-only: %w", err)
+	}
+	absolutePath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve read-only index path %q: %w", path, err)
+	}
+	uriPath := filepath.ToSlash(absolutePath)
+	if !strings.HasPrefix(uriPath, "/") {
+		uriPath = "/" + uriPath
+	}
+	dsn := (&url.URL{Scheme: "file", Path: uriPath, RawQuery: "mode=ro"}).String()
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %q read-only: %w", path, err)
+	}
+	db.SetMaxOpenConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("open sqlite %q read-only: %w", path, err)
+	}
+	return &Store{db: db}, nil
 }
 
 func (s *Store) migrate() error {
@@ -219,6 +254,12 @@ ON CONFLICT(path) DO UPDATE SET
 	})
 	if walkErr != nil {
 		return res, walkErr
+	}
+
+	if _, err := tx.Exec(`
+INSERT INTO index_metadata (key, value) VALUES ('last_indexed_at', ?)
+ON CONFLICT(key) DO UPDATE SET value=excluded.value`, time.Now().UnixNano()); err != nil {
+		return res, fmt.Errorf("record index run: %w", err)
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -505,6 +546,7 @@ func (s *Store) Stats(topN int) (Stats, error) {
 	if topN <= 0 {
 		topN = 10
 	}
+
 	var st Stats
 
 	var count int
@@ -549,6 +591,27 @@ FROM files GROUP BY e ORDER BY c DESC, e ASC LIMIT ?`, topN)
 	})
 
 	return st, nil
+}
+
+// LastIndexRun returns when the most recent index run completed, or the zero
+// time for indexes created before run timestamps were recorded.
+func (s *Store) LastIndexRun() (time.Time, error) {
+	var hasTable int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='index_metadata'`).Scan(&hasTable); err != nil {
+		return time.Time{}, fmt.Errorf("check index metadata: %w", err)
+	}
+	if hasTable == 0 {
+		return time.Time{}, nil
+	}
+	var indexedAt sql.NullInt64
+	err := s.db.QueryRow(`SELECT value FROM index_metadata WHERE key = 'last_indexed_at'`).Scan(&indexedAt)
+	if err != nil && err != sql.ErrNoRows {
+		return time.Time{}, fmt.Errorf("read last index run: %w", err)
+	}
+	if !indexedAt.Valid || indexedAt.Int64 == 0 {
+		return time.Time{}, nil
+	}
+	return time.Unix(0, indexedAt.Int64), nil
 }
 
 // Label is a user-given name for a session, together with the time window that
