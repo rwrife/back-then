@@ -25,6 +25,7 @@ type findResultJSON struct {
 	Ext       string  `json:"ext"`
 	ParentDir string  `json:"parent_dir"`
 	Score     float64 `json:"score"`
+	Snippet   *string `json:"snippet,omitempty"`
 }
 
 // findJSON wraps the result list with the resolved query window so scripts can
@@ -46,6 +47,7 @@ func newFindCmd(dbPath *string, cfg config.Config) *cobra.Command {
 	var asJSON bool
 	var print0 bool
 	var pathsOnly bool
+	var withPeek bool
 	var limit int
 
 	cmd := &cobra.Command{
@@ -111,34 +113,53 @@ change how many results are shown.`,
 			if pathsOnly {
 				return emitFindPaths(out, ranked, '\n')
 			}
-			if asJSON {
-				return emitFindJSON(out, query, w, ranked)
+
+			var snippets map[string]string
+			if withPeek {
+				paths := make([]string, len(ranked))
+				for i, candidate := range ranked {
+					paths[i] = candidate.Path
+				}
+				snippets, err = snippetsFor(paths)
+				if err != nil {
+					return err
+				}
 			}
-			return emitFindTable(out, w, ranked)
+
+			if asJSON {
+				return emitFindJSON(out, query, w, ranked, snippets)
+			}
+			return emitFindTable(out, w, ranked, snippets)
 		},
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit machine-readable JSON")
 	cmd.Flags().BoolVar(&print0, "print0", false, "emit NUL-separated absolute paths for xargs -0 / fzf --read0")
 	cmd.Flags().BoolVar(&pathsOnly, "paths-only", false, "emit newline-separated paths only (no table)")
+	cmd.Flags().BoolVar(&withPeek, "peek", false, "show a short preview of text files")
 	cmd.Flags().IntVar(&limit, "limit", effectiveLimit(cfg, 20), "maximum number of results to show")
 
 	return cmd
 }
 
-func emitFindJSON(out io.Writer, query string, w when.Window, ranked []rank.Candidate) error {
+func emitFindJSON(out io.Writer, query string, w when.Window, ranked []rank.Candidate, snippets map[string]string) error {
 	js := findJSON{Query: query, Count: len(ranked)}
 	js.Window.Start = w.Start.Format(time.RFC3339)
 	js.Window.End = w.End.Format(time.RFC3339)
 	for _, c := range ranked {
-		js.Results = append(js.Results, findResultJSON{
+		result := findResultJSON{
 			Path:      c.Path,
 			Size:      c.Size,
 			ModTime:   c.When().Format(time.RFC3339),
 			Ext:       c.Ext,
 			ParentDir: c.ParentDir,
 			Score:     round3(c.Score),
-		})
+		}
+		if snippets != nil {
+			snippet := snippets[c.Path]
+			result.Snippet = &snippet
+		}
+		js.Results = append(js.Results, result)
 	}
 	enc := json.NewEncoder(out)
 	enc.SetIndent("", "  ")
@@ -160,7 +181,7 @@ func emitFindPaths(out io.Writer, ranked []rank.Candidate, sep byte) error {
 	return nil
 }
 
-func emitFindTable(out io.Writer, w when.Window, ranked []rank.Candidate) error {
+func emitFindTable(out io.Writer, w when.Window, ranked []rank.Candidate, snippets map[string]string) error {
 	header := fmt.Sprintf("Window: %s \u2192 %s  (%d match%s)",
 		render.Date(w.Start), render.Date(w.End),
 		len(ranked), plural(len(ranked)))
@@ -183,6 +204,11 @@ func emitFindTable(out io.Writer, w when.Window, ranked []rank.Candidate) error 
 			c.Path,
 		); err != nil {
 			return err
+		}
+		if snippet := snippets[c.Path]; snippet != "" {
+			if _, err := fmt.Fprintf(tw, "\t\t\t\t%s\n", styleFaint.Render(snippet)); err != nil {
+				return err
+			}
 		}
 	}
 	return tw.Flush()

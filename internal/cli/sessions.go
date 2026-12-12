@@ -25,6 +25,12 @@ type sessionJSON struct {
 	Count     int            `json:"count"`
 	TopFolder string         `json:"top_folder"`
 	Exts      []extCountJSON `json:"dominant_exts"`
+	Snippets  []fileSnippet  `json:"snippets,omitempty"`
+}
+
+type fileSnippet struct {
+	Path    string `json:"path"`
+	Snippet string `json:"snippet"`
 }
 
 type extCountJSON struct {
@@ -38,6 +44,7 @@ type extCountJSON struct {
 // folder most of the files lived in.
 func newSessionsCmd(dbPath *string, cfg config.Config) *cobra.Command {
 	var asJSON bool
+	var withPeek bool
 	var limit int
 	var gap time.Duration
 
@@ -90,6 +97,20 @@ particular session.`,
 				sess = sess[:limit]
 			}
 
+			snippets := map[string]string(nil)
+			if withPeek {
+				var paths []string
+				for _, s := range sess {
+					for _, f := range s.Files {
+						paths = append(paths, f.Path)
+					}
+				}
+				snippets, err = snippetsFor(paths)
+				if err != nil {
+					return err
+				}
+			}
+
 			out := cmd.OutOrStdout()
 
 			if asJSON {
@@ -106,6 +127,13 @@ particular session.`,
 					}
 					for _, e := range s.DominantExts(3) {
 						sj.Exts = append(sj.Exts, extCountJSON{Ext: e.Ext, Count: e.Count})
+					}
+					if withPeek {
+						for _, f := range s.Files {
+							if snippet := snippets[f.Path]; snippet != "" {
+								sj.Snippets = append(sj.Snippets, fileSnippet{Path: f.Path, Snippet: snippet})
+							}
+						}
 					}
 					arr = append(arr, sj)
 				}
@@ -135,12 +163,22 @@ particular session.`,
 					s.ID(), label, sessionWhen(s), s.Count(), extsSummary(s.DominantExts(3)), shortenPath(top)); err != nil {
 					return err
 				}
+				if withPeek {
+					for _, f := range s.Files {
+						if snippet := snippets[f.Path]; snippet != "" {
+							if _, err := fmt.Fprintf(tw, "\t\t\t\t\t%s\n", styleFaint.Render(shortenPath(f.Path)+": "+snippet)); err != nil {
+								return err
+							}
+						}
+					}
+				}
 			}
 			return tw.Flush()
 		},
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit machine-readable JSON")
+	cmd.Flags().BoolVar(&withPeek, "peek", false, "show short previews of text files in listed sessions")
 	cmd.Flags().IntVar(&limit, "limit", effectiveLimit(cfg, 20), "maximum number of sessions to list (0 = all)")
 	cmd.Flags().DurationVar(&gap, "gap", effectiveGap(cfg, sessions.DefaultGap), "gap between files that starts a new session (e.g. 90m, 3h)")
 

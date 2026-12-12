@@ -106,6 +106,35 @@ func TestSessionsJSON(t *testing.T) {
 	}
 }
 
+func TestSessionsPeekJSON(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"one.md":  "first session note",
+		"two.jpg": "not text",
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := filepath.Join(t.TempDir(), "index.db")
+	if _, err := execute(t, "--db", db, "index", root); err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	out, err := execute(t, "--db", db, "sessions", "--json", "--peek")
+	if err != nil {
+		t.Fatalf("sessions --peek: %v", err)
+	}
+	var result []struct {
+		Snippets []fileSnippet `json:"snippets"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(result) != 1 || len(result[0].Snippets) != 1 || result[0].Snippets[0].Snippet != "first session note" {
+		t.Fatalf("unexpected session snippets: %+v", result)
+	}
+}
+
 func TestSessionsGapFlagMergesBursts(t *testing.T) {
 	db, _ := indexBurst(t)
 
@@ -181,6 +210,43 @@ func TestNearWindowFlag(t *testing.T) {
 	// Closest first: photo2 (+3m) leads.
 	if len(nj.Results) > 0 && !strings.HasSuffix(nj.Results[0].Path, "photo2.jpg") {
 		t.Errorf("closest result = %s, want photo2.jpg", nj.Results[0].Path)
+	}
+}
+
+func TestNearPeekJSON(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target.md")
+	other := filepath.Join(root, "other.txt")
+	base := time.Now().Add(-time.Hour)
+	for path, content := range map[string]string{
+		target: "target contents",
+		other:  "related plain text",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, base, base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db := filepath.Join(t.TempDir(), "index.db")
+	if _, err := execute(t, "--db", db, "index", root); err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	out, err := execute(t, "--db", db, "near", target, "--json", "--peek")
+	if err != nil {
+		t.Fatalf("near --peek: %v", err)
+	}
+	var result struct {
+		Results []struct {
+			Snippet string `json:"snippet"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Snippet != "related plain text" {
+		t.Fatalf("unexpected near snippets: %+v", result.Results)
 	}
 }
 

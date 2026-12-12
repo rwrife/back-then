@@ -360,6 +360,18 @@ back-then find "last spring" --limit 50
 back-then find "last spring" --json
 ```
 
+Add `--peek` to read a short, one-line preview from text-like results. It is
+off by default, reads at most 4 KiB only for displayed results, and never
+stores or indexes file contents. Binary and invalid UTF-8 files are skipped.
+The same opt-in flag works with `sessions` and `near`:
+
+```sh
+back-then find "last spring" --peek
+back-then find "last spring" --json --peek
+back-then sessions --peek
+back-then near ~/Downloads/mystery.txt --peek
+```
+
 ## Browsing sessions
 
 The payoff: instead of digging through folders, browse the **sessions** your

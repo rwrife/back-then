@@ -23,10 +23,11 @@ type nearJSON struct {
 }
 
 type nearResultJSON struct {
-	Path    string `json:"path"`
-	When    string `json:"when"`
-	OffsetS int64  `json:"offset_seconds"`
-	Size    int64  `json:"size_bytes"`
+	Path    string  `json:"path"`
+	When    string  `json:"when"`
+	OffsetS int64   `json:"offset_seconds"`
+	Size    int64   `json:"size_bytes"`
+	Snippet *string `json:"snippet,omitempty"`
 }
 
 // newNearCmd returns the `back-then near <file>` subcommand — the episodic
@@ -34,6 +35,7 @@ type nearResultJSON struct {
 // around the same time (the rest of that "session"), ordered by proximity.
 func newNearCmd(dbPath *string, cfg config.Config) *cobra.Command {
 	var asJSON bool
+	var withPeek bool
 	var limit int
 	var window time.Duration
 
@@ -84,17 +86,34 @@ first). Use --window to widen or narrow how far out to look.`,
 				results = results[:limit]
 			}
 
+			snippets := map[string]string(nil)
+			if withPeek {
+				paths := make([]string, len(results))
+				for i, result := range results {
+					paths[i] = result.File.Path
+				}
+				snippets, err = snippetsFor(paths)
+				if err != nil {
+					return err
+				}
+			}
+
 			out := cmd.OutOrStdout()
 
 			if asJSON {
 				nj := nearJSON{Target: target, Window: window.String()}
 				for _, r := range results {
-					nj.Results = append(nj.Results, nearResultJSON{
+					resultJSON := nearResultJSON{
 						Path:    r.File.Path,
 						When:    r.File.EffectiveTime().Format(time.RFC3339),
 						OffsetS: int64(r.Delta / time.Second),
 						Size:    r.File.Size,
-					})
+					}
+					if withPeek {
+						snippet := snippets[r.File.Path]
+						resultJSON.Snippet = &snippet
+					}
+					nj.Results = append(nj.Results, resultJSON)
 				}
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
@@ -121,12 +140,18 @@ first). Use --window to widen or narrow how far out to look.`,
 					r.File.Path); err != nil {
 					return err
 				}
+				if snippet := snippets[r.File.Path]; snippet != "" {
+					if _, err := fmt.Fprintf(tw, "\t\t\t\t%s\n", styleFaint.Render(snippet)); err != nil {
+						return err
+					}
+				}
 			}
 			return tw.Flush()
 		},
 	}
 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit machine-readable JSON")
+	cmd.Flags().BoolVar(&withPeek, "peek", false, "show short previews of text files")
 	cmd.Flags().IntVar(&limit, "limit", effectiveLimit(cfg, 20), "maximum number of files to show (0 = all)")
 	cmd.Flags().DurationVar(&window, "window", 6*time.Hour, "how far before/after the target to look (e.g. 30m, 2h, 24h)")
 
