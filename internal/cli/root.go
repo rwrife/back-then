@@ -68,6 +68,7 @@ func NewRootCmd() *cobra.Command {
 	root.AddCommand(newIndexCmd(&dbPath, cfg))
 	root.AddCommand(newWatchCmd(&dbPath, cfg))
 	root.AddCommand(newStatsCmd(&dbPath, cfg))
+	root.AddCommand(newDoctorCmd(&dbPath, cfg))
 	root.AddCommand(newFindCmd(&dbPath, cfg))
 	root.AddCommand(newSessionsCmd(&dbPath, cfg))
 	root.AddCommand(newTimelineCmd(&dbPath, cfg))
@@ -107,6 +108,20 @@ func loadConfig() (config.Config, error) {
 // so callers can open the database directly.
 func defaultDBPath(flagVal string) (string, error) {
 	return resolveDBPath(flagVal, "")
+}
+
+func resolveReadOnlyDBPath(flagVal, cfgDB string) (string, error) {
+	if flagVal != "" {
+		return flagVal, nil
+	}
+	if cfgDB != "" {
+		return cfgDB, nil
+	}
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		base = "."
+	}
+	return filepath.Join(base, "back-then", "index.db"), nil
 }
 
 // resolveDBPath is defaultDBPath with an explicit config fallback, letting

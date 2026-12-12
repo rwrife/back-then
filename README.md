@@ -292,6 +292,17 @@ listed):
 back-then stats --json
 ```
 
+`back-then doctor` checks when the index last ran, its file and session
+coverage, and whether indexed files are missing or have changed on disk.
+Missing/stale checks sample at most 200 indexed paths by default; `--full`
+checks every path. The command only reads the index and filesystem:
+
+```sh
+back-then doctor
+back-then doctor --json
+back-then doctor --full
+```
+
 ## Finding files by *roughly when*
 
 This is the point of `back-then`. Instead of a filename, give it a fuzzy time
