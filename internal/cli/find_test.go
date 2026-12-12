@@ -132,6 +132,55 @@ func TestFindJSONShape(t *testing.T) {
 	}
 }
 
+func TestFindPeekTableAndJSON(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "note.md")
+	if err := os.WriteFile(path, []byte("the remembered note\nfrom the trip"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db := filepath.Join(t.TempDir(), "index.db")
+	if _, err := execute(t, "--db", db, "index", root); err != nil {
+		t.Fatalf("index: %v", err)
+	}
+
+	out, err := execute(t, "--db", db, "find", "this year", "--peek")
+	if err != nil {
+		t.Fatalf("find --peek: %v", err)
+	}
+	if !strings.Contains(out, "the remembered note from the trip") {
+		t.Fatalf("find --peek missing sanitized snippet: %q", out)
+	}
+
+	out, err = execute(t, "--db", db, "find", "this year", "--json")
+	if err != nil {
+		t.Fatalf("find --json: %v", err)
+	}
+	var defaultJSON map[string]any
+	if err := json.Unmarshal([]byte(out), &defaultJSON); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	defaultResults := defaultJSON["results"].([]any)
+	if _, ok := defaultResults[0].(map[string]any)["snippet"]; ok {
+		t.Fatal("default JSON output should not include a snippet field")
+	}
+
+	out, err = execute(t, "--db", db, "find", "this year", "--json", "--peek")
+	if err != nil {
+		t.Fatalf("find --json --peek: %v", err)
+	}
+	var result struct {
+		Results []struct {
+			Snippet string `json:"snippet"`
+		} `json:"results"`
+	}
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(result.Results) != 1 || result.Results[0].Snippet != "the remembered note from the trip" {
+		t.Fatalf("unexpected snippets: %+v", result.Results)
+	}
+}
+
 func TestFindLimit(t *testing.T) {
 	now := time.Now()
 	files := map[string]time.Time{}

@@ -12,6 +12,7 @@
 *.prof
 
 # Local index / scratch
+.worktrees/
 *.db
 *.db-shm
 *.db-wal
